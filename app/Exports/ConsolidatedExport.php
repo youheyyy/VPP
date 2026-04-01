@@ -1,0 +1,927 @@
+<?php
+
+namespace App\Exports;
+
+use App\Models\Department;
+use App\Models\Product;
+use App\Models\Category;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+use PhpOffice\PhpSpreadsheet\Style\Fill;
+use PhpOffice\PhpSpreadsheet\Style\Border;
+use PhpOffice\PhpSpreadsheet\Style\Alignment;
+use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+
+class ConsolidatedExport
+{
+    protected $month;
+    protected $departments;
+    protected $categories;
+    protected $products;
+    protected $categoryTotals;
+    protected $grandTotal;
+    protected $tabType;
+    protected $deptId;
+
+    public function __construct($month, $departments, $categories, $products, $categoryTotals, $grandTotal, $tabType = 'all', $deptId = null)
+    {
+        $this->month = $month;
+        $this->departments = $departments;
+        $this->categories = $categories;
+        $this->products = $products;
+        $this->categoryTotals = $categoryTotals;
+        $this->grandTotal = $grandTotal;
+        $this->tabType = $tabType;
+        $this->deptId = $deptId;
+    }
+
+    public function download($filename)
+    {
+        $spreadsheet = new Spreadsheet();
+        $sheetCount = 0;
+
+        if ($this->tabType === 'bang_tong' || $this->tabType === 'all') {
+            $sheet = $spreadsheet->getActiveSheet();
+            $this->createBangTongSheet($sheet);
+            $sheetCount++;
+        }
+
+        if ($this->tabType === 'tong_hop' || $this->tabType === 'all') {
+            $sheet = $sheetCount == 0 ? $spreadsheet->getActiveSheet() : $spreadsheet->createSheet();
+            $this->createTongHopSheet($sheet);
+            $sheetCount++;
+        }
+
+        if ($this->tabType === 'phieu_xuat_kho' && $this->deptId) {
+            $dept = $this->departments->firstWhere('id', $this->deptId);
+            if ($dept) {
+                $sheet = $sheetCount == 0 ? $spreadsheet->getActiveSheet() : $spreadsheet->createSheet();
+                $sheetTitle = mb_substr($dept->name, 0, 31);
+                $sheet->setTitle($sheetTitle);
+                $this->createDepartmentSheet($sheet, $dept);
+                $sheetCount++;
+            }
+        } elseif ($this->tabType === 'all') {
+            // Sheets 3+: Each Department
+            foreach ($this->departments as $dept) {
+                // Check if department has valid orders for SELECTED MONTH ONLY
+                $hasOrders = false;
+                foreach ($this->products as $categoryId => $categoryProducts) {
+                    foreach ($categoryProducts as $product) {
+                        $order = $product->monthlyOrders
+                            ->where('department_id', $dept->id)
+                            ->where('month', $this->month)
+                            ->first();
+                        if ($order && $order->quantity > 0) {
+                            $hasOrders = true;
+                            break 2;
+                        }
+                    }
+                }
+
+                if ($hasOrders) {
+                    $sheet = $spreadsheet->createSheet();
+                    // Excel sheet names are limited to 31 chars
+                    $sheetTitle = mb_substr($dept->name, 0, 31);
+                    $sheet->setTitle($sheetTitle);
+                    $this->createDepartmentSheet($sheet, $dept);
+                }
+            }
+        }
+
+        // Set active sheet to first sheet
+        if ($spreadsheet->getSheetCount() > 0) {
+            $spreadsheet->setActiveSheetIndex(0);
+        }
+
+        // Download
+        $writer = new Xlsx($spreadsheet);
+        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        header('Content-Disposition: attachment;filename="' . $filename . '"');
+        header('Cache-Control: max-age=0');
+        $writer->save('php://output');
+        exit;
+    }
+
+    protected function createBangTongSheet($sheet)
+    {
+        $sheet->setTitle('BẢNG TỔNG');
+
+        $currentRow = 1;
+
+        // ===== HEADER SECTION =====
+        // Row 1: Company name (left)
+        $sheet->setCellValue('A' . $currentRow, 'CÔNG TY CỔ PHẦN BỆNH VIỆN ĐA KHOA TÂM TRÍ CAO LÃNH');
+        $sheet->getStyle('A' . $currentRow)->getFont()->setBold(true);
+        $currentRow++;
+
+        // Row 2: Address
+        $sheet->setCellValue('A' . $currentRow, 'Số 01, đường Lê Thị Riêng, phường 1, Thành phố Cao Lãnh, tỉnh Đồng Tháp');
+        $currentRow++;
+
+        // Row 3: Date
+        $sheet->setCellValue('A' . $currentRow, 'Đồng Tháp, ngày ' . date('d') . ' tháng ' . date('m') . ' năm ' . date('Y'));
+        $sheet->getStyle('A' . $currentRow)->getFont()->setItalic(true);
+        $currentRow++;
+
+        $currentRow++; // Empty row
+
+        // Title
+        $sheet->setCellValue('A' . $currentRow, 'BẢNG TỔNG HỢP THÁNG ' . str_replace('/', '.', $this->month));
+        $sheet->mergeCells('A' . $currentRow . ':G' . $currentRow);
+        $sheet->getStyle('A' . $currentRow)->getFont()->setBold(true)->setSize(14)->setName('Times New Roman');
+        $sheet->getStyle('A' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $currentRow++;
+
+        $currentRow++; // Empty row
+
+        // ===== TABLE SECTION =====
+        $tableStartRow = $currentRow;
+
+        // Build headers: STT, TÊN HÀNG, ĐVT, [Departments...], Tổng SL
+        $headers = ['STT', 'TÊN HÀNG', 'ĐVT'];
+        foreach ($this->departments as $dept) {
+            $headers[] = $dept->name;
+        }
+        $headers[] = 'Tổng SL';
+
+        $col = 'A';
+        foreach ($headers as $header) {
+            $sheet->setCellValue($col . $currentRow, $header);
+            $col++;
+        }
+        $lastCol = Coordinate::stringFromColumnIndex(Coordinate::columnIndexFromString($col) - 1);
+
+        // Style header row
+        $sheet->getStyle('A' . $currentRow . ':' . $lastCol . $currentRow)->applyFromArray([
+            'fill' => [
+                'fillType' => Fill::FILL_SOLID,
+                'startColor' => ['rgb' => 'F3F4F6'],
+            ],
+            'font' => ['bold' => true, 'name' => 'Times New Roman', 'size' => 10],
+            'alignment' => [
+                'horizontal' => Alignment::HORIZONTAL_CENTER,
+                'vertical' => Alignment::VERTICAL_CENTER,
+                'wrapText' => true,
+            ],
+        ]);
+
+        // Set row height for header
+        $sheet->getRowDimension($currentRow)->setRowHeight(40);
+
+        // Department columns (green background)
+        $deptStartCol = 'D';
+        $deptEndCol = Coordinate::stringFromColumnIndex(Coordinate::columnIndexFromString($deptStartCol) + $this->departments->count() - 1);
+        $sheet->getStyle($deptStartCol . $currentRow . ':' . $deptEndCol . $currentRow)->applyFromArray([
+            'fill' => [
+                'fillType' => Fill::FILL_SOLID,
+                'startColor' => ['rgb' => 'D4EDDA'],
+            ],
+        ]);
+
+        $currentRow++;
+
+        // Data rows
+        $stt = 0;
+        $departmentTotals = [];
+        $grandTotal = 0;
+
+        foreach ($this->categories as $category) {
+            if (isset($this->products[$category->id]) && $this->products[$category->id]->count() > 0) {
+                // Category header
+                $sheet->setCellValue('A' . $currentRow, $category->name);
+                $sheet->mergeCells('A' . $currentRow . ':' . $lastCol . $currentRow);
+                $sheet->getStyle('A' . $currentRow)->applyFromArray([
+                    'fill' => [
+                        'fillType' => Fill::FILL_SOLID,
+                        'startColor' => ['rgb' => '3B82F6'],
+                    ],
+                    'font' => [
+                        'bold' => true,
+                        'color' => ['rgb' => 'FFFFFF'],
+                        'name' => 'Times New Roman',
+                    ],
+                ]);
+                $currentRow++;
+
+                // Pre-build order map for this category to avoid O(N^2) filtering
+                $orderMap = [];
+                foreach ($this->products[$category->id] as $product) {
+                    foreach ($product->monthlyOrders as $order) {
+                        $orderMap[$product->id][$order->department_id] = $order->quantity;
+                    }
+                }
+
+                // Products
+                foreach ($this->products[$category->id] as $product) {
+                    if ($product->monthlyOrders->count() > 0) {
+                        $stt++;
+                        $colIdx = 1;
+                        $sheet->setCellValue(Coordinate::stringFromColumnIndex($colIdx++) . $currentRow, $stt);
+                        $sheet->setCellValue(Coordinate::stringFromColumnIndex($colIdx++) . $currentRow, $product->name);
+                        $sheet->setCellValue(Coordinate::stringFromColumnIndex($colIdx++) . $currentRow, $product->unit);
+
+                        $totalQuantity = 0;
+                        $deptIndex = 0;
+                        foreach ($this->departments as $dept) {
+                            $quantity = $orderMap[$product->id][$dept->id] ?? 0;
+                            $totalQuantity += $quantity;
+
+                            // Track department totals
+                            if (!isset($departmentTotals[$deptIndex])) {
+                                $departmentTotals[$deptIndex] = 0;
+                            }
+                            $departmentTotals[$deptIndex] += $quantity;
+
+                            $sheet->setCellValue(Coordinate::stringFromColumnIndex($colIdx++) . $currentRow, $quantity > 0 ? $quantity : '');
+                            $deptIndex++;
+                        }
+
+                        $sheet->setCellValue(Coordinate::stringFromColumnIndex($colIdx) . $currentRow, $totalQuantity);
+                        $grandTotal += $totalQuantity;
+                        $currentRow++;
+                    }
+                }
+            }
+        }
+
+        $dataEndRow = $currentRow - 1; // Last row of product data
+
+        // Add total row
+        $col = 'A';
+        $sheet->setCellValue($col++ . $currentRow, '');
+        $sheet->setCellValue($col++ . $currentRow, 'TỔNG CỘNG');
+        $sheet->setCellValue($col++ . $currentRow, '');
+
+        foreach ($departmentTotals as $deptTotal) {
+            $sheet->setCellValue($col++ . $currentRow, $deptTotal > 0 ? $deptTotal : '');
+        }
+        $sheet->setCellValue($col . $currentRow, $grandTotal);
+
+        // Style total row
+        $sheet->getStyle('A' . $currentRow . ':' . $lastCol . $currentRow)->applyFromArray([
+            'fill' => [
+                'fillType' => Fill::FILL_SOLID,
+                'startColor' => ['rgb' => 'FBBF24'],
+            ],
+            'font' => ['bold' => true, 'size' => 12, 'name' => 'Times New Roman'],
+        ]);
+
+        $tableEndRow = $currentRow; // The new last row including the total row
+        $currentRow++; // Move to the next row after the total row
+
+        // Total column styling (yellow background)
+        $sheet->getStyle($lastCol . $tableStartRow . ':' . $lastCol . $dataEndRow)->applyFromArray([
+            'fill' => [
+                'fillType' => Fill::FILL_SOLID,
+                'startColor' => ['rgb' => 'FFF3CD'],
+            ],
+            'font' => ['bold' => true],
+        ]);
+
+        // Borders
+        $sheet->getStyle('A' . $tableStartRow . ':' . $lastCol . $tableEndRow)->applyFromArray([
+            'borders' => [
+                'allBorders' => [
+                    'borderStyle' => Border::BORDER_THIN,
+                ],
+            ],
+        ]);
+
+        // Set Times New Roman font for entire sheet
+        $sheet->getParent()->getDefaultStyle()->getFont()->setName('Times New Roman')->setSize(11);
+
+        // Set column widths
+        $sheet->getColumnDimension('A')->setWidth(6);  // STT
+        $sheet->getColumnDimension('B')->setAutoSize(true);  // TÊN HÀNG
+        $sheet->getColumnDimension('C')->setWidth(10); // ĐVT
+        // Department columns and total column size
+        $colIdx = 4; // Starting from 'D'
+        for ($i = 0; $i < $this->departments->count() + 1; $i++) {
+            $colLetter = Coordinate::stringFromColumnIndex($colIdx + $i);
+            $sheet->getColumnDimension($colLetter)->setWidth(12);
+        }
+    }
+
+    protected function createTongHopSheet($sheet)
+    {
+        $sheet->setTitle('TỔNG HỢP');
+
+        $currentRow = 1;
+
+        // ===== HEADER SECTION =====
+        // ===== HEADER SECTION =====
+        // Row 1: Company name (left) & National Motto (right)
+        // Left Block: A-C
+        $sheet->setCellValue('A' . $currentRow, 'CTCP BỆNH VIỆN ĐA KHOA TÂM TRÍ CAO LÃNH');
+        $sheet->mergeCells('A' . $currentRow . ':C' . $currentRow);
+        $sheet->getStyle('A' . $currentRow)->getFont()->setBold(true);
+        $sheet->getStyle('A' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+
+        // Right Block: D-G
+        $sheet->setCellValue('D' . $currentRow, 'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM');
+        $sheet->mergeCells('D' . $currentRow . ':G' . $currentRow);
+        $sheet->getStyle('D' . $currentRow)->getFont()->setBold(true);
+        $sheet->getStyle('D' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $currentRow++;
+
+        // Row 2: Department (left) & Motto (right)
+        // Left Block
+        $sheet->setCellValue('A' . $currentRow, 'BỘ PHẬN HỖ TRỢ DỊCH VỤ');
+        $sheet->mergeCells('A' . $currentRow . ':C' . $currentRow);
+        $sheet->getStyle('A' . $currentRow)->getFont()->setBold(true);
+        $sheet->getStyle('A' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+
+        // Right Block
+        $sheet->setCellValue('D' . $currentRow, 'Độc lập - Tự do - Hạnh phúc');
+        $sheet->mergeCells('D' . $currentRow . ':G' . $currentRow);
+        $sheet->getStyle('D' . $currentRow)->getFont()->setBold(true)->setUnderline(true);
+        $sheet->getStyle('D' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $currentRow++;
+
+        // Row 3: Date (right only)
+        // Right Block
+        $sheet->setCellValue('D' . $currentRow, 'Đồng Tháp, ngày ' . date('d') . ' tháng ' . date('m') . ' năm ' . date('Y'));
+        $sheet->mergeCells('D' . $currentRow . ':G' . $currentRow);
+        $sheet->getStyle('D' . $currentRow)->getFont()->setItalic(true);
+        $sheet->getStyle('D' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $currentRow++;
+
+        $currentRow++; // Empty row
+
+        // Row 5: Main title
+        $sheet->setCellValue('A' . $currentRow, 'BẢNG ĐỀ NGHỊ  MUA VĂN PHÒNG PHẨM - VẬT TƯ TIÊU HAO (BỆNH VIỆN)');
+        $sheet->mergeCells('A' . $currentRow . ':G' . $currentRow);
+        $sheet->getStyle('A' . $currentRow)->getFont()->setBold(true)->setSize(14);
+        $sheet->getStyle('A' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $currentRow++;
+
+        // Row 6: Month subtitle
+        $sheet->setCellValue('A' . $currentRow, 'Tháng ' . $this->month);
+        $sheet->mergeCells('A' . $currentRow . ':G' . $currentRow);
+        $sheet->getStyle('A' . $currentRow)->getFont()->setBold(true);
+        $sheet->getStyle('A' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $currentRow++;
+
+        $currentRow++; // Empty row
+
+        // Description paragraphs
+        $sheet->setCellValue('A' . $currentRow, 'Căn cứ vào tình hình hoạt động thực tế tại đơn vị;');
+        $currentRow++;
+        $sheet->setCellValue('A' . $currentRow, 'Căn cứ đề nghị các khoa/phòng tháng ' . $this->month . ' về thực tế nhu cầu sử dụng văn phòng phẩm vật tư tiêu hao hàng tháng trong phục vụ hoạt động chuyên môn của bệnh viện;');
+        $sheet->mergeCells('A' . $currentRow . ':G' . $currentRow);
+        $currentRow++;
+        $sheet->setCellValue('A' . $currentRow, 'Nay Bộ phận hỗ trợ dịch vụ kính trình Ban Giám Đốc phê duyệt mua VPP-VTTH tháng ' . $this->month . '.');
+        $sheet->mergeCells('A' . $currentRow . ':G' . $currentRow);
+        $currentRow++;
+
+        // Total amount
+        $sheet->setCellValue('A' . $currentRow, 'Tổng số tiền:');
+        $sheet->setCellValue('B' . $currentRow, number_format($this->grandTotal, 0, ',', '.') . '  đ');
+        $sheet->getStyle('A' . $currentRow . ':B' . $currentRow)->getFont()->setBold(true);
+        $currentRow++;
+
+        $sheet->setCellValue('A' . $currentRow, 'Số tiền bằng chữ:  ' . $this->numberToWords($this->grandTotal));
+        $sheet->mergeCells('A' . $currentRow . ':G' . $currentRow);
+        $currentRow++;
+
+        $currentRow++; // Empty row
+
+        // ===== TABLE SECTION =====
+        $tableStartRow = $currentRow;
+
+        // Table title
+        $sheet->setCellValue('A' . $currentRow, 'BẢNG KÊ MUA HÀNG THÁNG ' . str_replace('/', '.', $this->month));
+        $sheet->mergeCells('A' . $currentRow . ':G' . $currentRow);
+        $sheet->getStyle('A' . $currentRow)->getFont()->setBold(true)->setName('Times New Roman');
+        $sheet->getStyle('A' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $sheet->getStyle('A' . $currentRow)->applyFromArray([
+            'fill' => [
+                'fillType' => Fill::FILL_SOLID,
+                'startColor' => ['rgb' => 'D3D3D3'],
+            ],
+        ]);
+        $currentRow++;
+
+        // Company info rows
+        $sheet->setCellValue('A' . $currentRow, 'Đơn vị');
+        $sheet->setCellValue('D' . $currentRow, 'CÔNG TY CỔ PHẦN BỆNH VIỆN ĐA KHOA TÂM TRÍ CAO LÃNH');
+        $sheet->mergeCells('D' . $currentRow . ':G' . $currentRow);
+        $sheet->getStyle('A' . $currentRow . ':G' . $currentRow)->getFont()->setBold(true);
+        $currentRow++;
+
+        $sheet->setCellValue('A' . $currentRow, 'Địa chỉ:');
+        $sheet->setCellValue('D' . $currentRow, 'Số 01, Lê Thị Riêng, Phường 1, TP Cao Lãnh, Đồng Tháp');
+        $sheet->mergeCells('D' . $currentRow . ':G' . $currentRow);
+        $currentRow++;
+
+        $sheet->setCellValue('A' . $currentRow, 'Mã Số Thuế:');
+        $sheet->setCellValue('D' . $currentRow, '1400 920 324');
+        $sheet->mergeCells('D' . $currentRow . ':G' . $currentRow);
+        $currentRow++;
+
+        // Table headers
+        $headers = ['STT', 'TÊN VPP - VTTH', 'ĐVT', 'SỐ LƯỢNG', 'ĐƠN GIÁ', 'THÀNH TIỀN', 'GHI CHÚ'];
+        $col = 'A';
+        foreach ($headers as $header) {
+            $sheet->setCellValue($col . $currentRow, $header);
+            $col++;
+        }
+
+        // Style table header
+        $sheet->getStyle('A' . $currentRow . ':G' . $currentRow)->applyFromArray([
+            'fill' => [
+                'fillType' => Fill::FILL_SOLID,
+                'startColor' => ['rgb' => 'F3F4F6'],
+            ],
+            'font' => ['bold' => true, 'name' => 'Times New Roman'],
+            'alignment' => [
+                'horizontal' => Alignment::HORIZONTAL_CENTER,
+                'vertical' => Alignment::VERTICAL_CENTER,
+            ],
+        ]);
+        $currentRow++;
+
+        // Data rows
+        $stt = 0;
+
+        foreach ($this->categories as $category) {
+            if (isset($this->products[$category->id]) && $this->products[$category->id]->count() > 0) {
+                // Category header
+                $sheet->setCellValue('A' . $currentRow, $category->name);
+                $sheet->mergeCells('A' . $currentRow . ':G' . $currentRow);
+                $sheet->getStyle('A' . $currentRow)->applyFromArray([
+                    'fill' => [
+                        'fillType' => Fill::FILL_SOLID,
+                        'startColor' => ['rgb' => '3B82F6'],
+                    ],
+                    'font' => [
+                        'bold' => true,
+                        'color' => ['rgb' => 'FFFFFF'],
+                        'name' => 'Times New Roman',
+                    ],
+                ]);
+                $currentRow++;
+
+                // Products
+                foreach ($this->products[$category->id] as $product) {
+                    if ($product->monthlyOrders->count() > 0) {
+                        $stt++;
+                        $totalQuantity = 0;
+                        $allNotes = [];
+
+                        foreach ($this->departments as $dept) {
+                            $order = $product->monthlyOrders
+                                ->where('department_id', $dept->id)
+                                ->where('month', $this->month)
+                                ->first();
+
+                            if ($order) {
+                                $quantity = $order->quantity;
+                                $totalQuantity += $quantity;
+                                if ($order->notes) {
+                                    $allNotes[] = $order->notes;
+                                }
+                            }
+                        }
+
+                        $totalAmount = $totalQuantity * $product->price;
+
+                        $sheet->setCellValue('A' . $currentRow, $stt);
+                        $sheet->setCellValue('B' . $currentRow, $product->name);
+                        $sheet->setCellValue('C' . $currentRow, $product->unit);
+                        $sheet->setCellValue('D' . $currentRow, $totalQuantity);
+                        $sheet->setCellValue('E' . $currentRow, $product->price);
+                        $sheet->setCellValue('F' . $currentRow, $totalAmount);
+                        $sheet->setCellValue('G' . $currentRow, implode("; ", array_unique(array_filter($allNotes))));
+
+                        $currentRow++;
+                    }
+                }
+
+                // Category total
+                $sheet->setCellValue('E' . $currentRow, 'Cộng:');
+                $sheet->setCellValue('F' . $currentRow, $this->categoryTotals[$category->id] ?? 0);
+                $sheet->getStyle('A' . $currentRow . ':G' . $currentRow)->applyFromArray([
+                    'fill' => [
+                        'fillType' => Fill::FILL_SOLID,
+                        'startColor' => ['rgb' => 'FEF3C7'],
+                    ],
+                    'font' => ['bold' => true],
+                ]);
+                $currentRow++;
+            }
+        }
+
+        // Grand total
+        $sheet->setCellValue('E' . $currentRow, 'TỔNG CỘNG:');
+        $sheet->setCellValue('F' . $currentRow, $this->grandTotal);
+        $sheet->getStyle('A' . $currentRow . ':G' . $currentRow)->applyFromArray([
+            'fill' => [
+                'fillType' => Fill::FILL_SOLID,
+                'startColor' => ['rgb' => 'FBBF24'],
+            ],
+            'font' => [
+                'bold' => true,
+                'size' => 12,
+            ],
+        ]);
+        $tableEndRow = $currentRow;
+        $currentRow++;
+
+        // Borders for table
+        $sheet->getStyle('A' . $tableStartRow . ':G' . $tableEndRow)->applyFromArray([
+            'borders' => [
+                'allBorders' => [
+                    'borderStyle' => Border::BORDER_THIN,
+                ],
+            ],
+        ]);
+
+        // Number formatting
+        $sheet->getStyle('E' . ($tableStartRow + 5) . ':E' . $tableEndRow)->getNumberFormat()->setFormatCode('#,##0');
+        $sheet->getStyle('F' . ($tableStartRow + 5) . ':F' . $tableEndRow)->getNumberFormat()->setFormatCode('#,##0');
+
+        $currentRow++; // Empty row
+        $currentRow++; // Empty row
+
+        // ===== SIGNATURE SECTION =====
+        $sheet->setCellValue('A' . $currentRow, 'BP.HTDV');
+        $sheet->mergeCells('A' . $currentRow . ':C' . $currentRow);
+        $sheet->setCellValue('D' . $currentRow, 'TRƯỞNG PHÒNG TCKT');
+        $sheet->mergeCells('D' . $currentRow . ':E' . $currentRow);
+        $sheet->setCellValue('F' . $currentRow, 'BAN GIÁM ĐỐC');
+        $sheet->mergeCells('F' . $currentRow . ':G' . $currentRow);
+        $sheet->getStyle('A' . $currentRow)->getFont()->setBold(true);
+        $sheet->getStyle('A' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $sheet->getStyle('D' . $currentRow)->getFont()->setBold(true);
+        $sheet->getStyle('D' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $sheet->getStyle('F' . $currentRow)->getFont()->setBold(true);
+        $sheet->getStyle('F' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $currentRow += 6; // Space for signatures
+
+        // Names
+        $sheet->setCellValue('A' . $currentRow, 'Nguyễn Thị Thùy Trang');
+        $sheet->mergeCells('A' . $currentRow . ':C' . $currentRow);
+        $sheet->setCellValue('D' . $currentRow, 'Nguyễn Thị Thúy Huỳnh');
+        $sheet->mergeCells('D' . $currentRow . ':E' . $currentRow);
+        $sheet->setCellValue('F' . $currentRow, 'Huỳnh Thị Nguyệt');
+        $sheet->mergeCells('F' . $currentRow . ':G' . $currentRow);
+        $sheet->getStyle('A' . $currentRow)->getFont()->setBold(true);
+        $sheet->getStyle('A' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $sheet->getStyle('D' . $currentRow)->getFont()->setBold(true);
+        $sheet->getStyle('D' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $sheet->getStyle('F' . $currentRow)->getFont()->setBold(true);
+        $sheet->getStyle('F' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+
+        // Set column widths
+        $sheet->getColumnDimension('A')->setWidth(6);  // STT - narrow
+        $sheet->getColumnDimension('B')->setAutoSize(true);  // TÊN VPP
+        $sheet->getColumnDimension('C')->setWidth(10); // ĐVT
+        $sheet->getColumnDimension('D')->setWidth(12); // SỐ LƯỢNG
+        $sheet->getColumnDimension('E')->setWidth(15); // ĐƠN GIÁ
+        $sheet->getColumnDimension('F')->setWidth(15); // THÀNH TIỀN
+        $sheet->getColumnDimension('G')->setWidth(20); // GHI CHÚ
+    }
+
+    protected function createDepartmentSheet($sheet, $department)
+    {
+        // Copy layout from createTongHopSheet but specific to department
+        $sheet->setTitle(mb_substr($department->name, 0, 31));
+
+        $currentRow = 1;
+
+        // ===== HEADER SECTION =====
+        // Row 1
+        $sheet->setCellValue('A' . $currentRow, 'CTY CP BV ĐA KHOA TÂM TRÍ CAO LÃNH');
+        $sheet->mergeCells('A' . $currentRow . ':D' . $currentRow);
+        $sheet->getStyle('A' . $currentRow)->getFont()->setBold(true);
+
+        $sheet->setCellValue('E' . $currentRow, 'Mẫu số 02-VT');
+        $sheet->mergeCells('E' . $currentRow . ':F' . $currentRow); // Reduced columns by 1
+        $sheet->getStyle('E' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+        $currentRow++;
+
+        // Row 2
+        $sheet->setCellValue('A' . $currentRow, 'P. HỖ TRỢ DỊCH VỤ');
+        $sheet->mergeCells('A' . $currentRow . ':D' . $currentRow);
+        $sheet->getStyle('A' . $currentRow)->getFont()->setBold(true);
+
+        $sheet->setCellValue('E' . $currentRow, '(Ban hành theo TT số 200/2014/TT-BTC');
+        $sheet->mergeCells('E' . $currentRow . ':F' . $currentRow);
+        $sheet->getStyle('E' . $currentRow)->getFont()->setItalic(true);
+        $sheet->getStyle('E' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+        $currentRow++;
+
+        // Row 3
+        $sheet->setCellValue('E' . $currentRow, 'Ngày 22/12/2014 của Bộ trưởng BTC)');
+        $sheet->mergeCells('E' . $currentRow . ':F' . $currentRow);
+        $sheet->getStyle('E' . $currentRow)->getFont()->setItalic(true);
+        $sheet->getStyle('E' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_RIGHT);
+        $currentRow++;
+        $currentRow++;
+
+        // Row 5: Main title
+        $sheet->setCellValue('A' . $currentRow, 'PHIẾU XUẤT KHO VÀ BIÊN BẢN BÀN GIAO NỘI BỘ');
+        $sheet->mergeCells('A' . $currentRow . ':F' . $currentRow);
+        $sheet->getStyle('A' . $currentRow)->getFont()->setBold(true)->setSize(14);
+        $sheet->getStyle('A' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $currentRow++;
+
+        // Row 6: Date subtitle
+        $sheet->setCellValue('A' . $currentRow, 'Ngày .../.../2026'); // Can be dynamic if needed
+        $sheet->mergeCells('A' . $currentRow . ':F' . $currentRow);
+        $sheet->getStyle('A' . $currentRow)->getFont()->setSize(11);
+        $sheet->getStyle('A' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $currentRow++;
+
+        // Row 7: Department Name subtitle
+        $sheet->setCellValue('A' . $currentRow, mb_strtoupper($department->name));
+        $sheet->mergeCells('A' . $currentRow . ':F' . $currentRow);
+        $sheet->getStyle('A' . $currentRow)->getFont()->setBold(true)->setSize(12)->setColor(new \PhpOffice\PhpSpreadsheet\Style\Color(\PhpOffice\PhpSpreadsheet\Style\Color::COLOR_BLUE));
+        $sheet->getStyle('A' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $currentRow++;
+
+        $currentRow++; // Empty row
+
+        // ===== TABLE SECTION =====
+        $tableStartRow = $currentRow;
+
+        // Table headers (REMOVED NOTE COLUMN)
+        $headers = ['STT', 'Tên hàng hóa, quy cách', 'ĐVT', 'Số lượng', 'Đơn giá', 'Thành tiền'];
+        $col = 'A';
+        foreach ($headers as $header) {
+            $sheet->setCellValue($col . $currentRow, $header);
+            $col++;
+        }
+
+        // Style table header
+        $sheet->getStyle('A' . $currentRow . ':F' . $currentRow)->applyFromArray([
+            'fill' => [
+                'fillType' => Fill::FILL_SOLID,
+                'startColor' => ['rgb' => 'F3F4F6'],
+            ],
+            'font' => ['bold' => true, 'name' => 'Times New Roman'],
+            'alignment' => [
+                'horizontal' => Alignment::HORIZONTAL_CENTER,
+                'vertical' => Alignment::VERTICAL_CENTER,
+            ],
+        ]);
+        $currentRow++;
+
+        // Data rows
+        $grandTotal = 0;
+        $categoryIndex = 0;
+
+        foreach ($this->categories as $category) {
+            if (isset($this->products[$category->id]) && $this->products[$category->id]->count() > 0) {
+                // Check if this category has products for this department
+                $categoryProducts = [];
+                $categoryTotal = 0;
+
+                foreach ($this->products[$category->id] as $product) {
+                    // Filter by SELECTED MONTH ONLY for Department Sheet
+                    $order = $product->monthlyOrders
+                        ->where('department_id', $department->id)
+                        ->where('month', $this->month)
+                        ->first();
+
+                    if ($order && $order->quantity > 0) {
+                        $amount = $order->quantity * $product->price;
+                        $categoryProducts[] = [
+                            'product' => $product,
+                            'quantity' => $order->quantity,
+                            'amount' => $amount,
+                        ];
+                        $categoryTotal += $amount;
+                    }
+                }
+
+                if (count($categoryProducts) > 0) {
+                    $categoryIndex++;
+                    // Category header
+                    $romanIndex = $this->romanize($categoryIndex);
+
+                    // Map category names to include Supplier if missing
+                    $displayName = mb_strtoupper($category->name);
+                    if ($category->id == 1 || stripos($category->name, 'Văn phòng phẩm') !== false) {
+                        if (stripos($displayName, 'THÀNH VÂN') === false) {
+                            $displayName = "VĂN PHÒNG PHẨM - NHÀ SÁCH THÀNH VÂN";
+                        }
+                    }
+                    if ($category->id == 3 || stripos($category->name, 'Văn phòng phẩm khác') !== false || stripos($category->name, 'Vật tư tiêu hao') !== false) {
+                        if (stripos($displayName, 'QUỐC NAM') === false) {
+                            $displayName = "VẬT TƯ TIÊU HAO - NHÀ SÁCH QUỐC NAM";
+                        }
+                    }
+
+                    $sheet->setCellValue('A' . $currentRow, $romanIndex . '. ' . $displayName);
+                    $sheet->mergeCells('A' . $currentRow . ':F' . $currentRow); // Reduced to F
+                    $sheet->getStyle('A' . $currentRow)->applyFromArray([
+                        'fill' => [
+                            'fillType' => Fill::FILL_SOLID,
+                            'startColor' => ['rgb' => 'EBF8FF'], // Light blue-50 approximation
+                        ],
+                        'font' => [
+                            'bold' => true,
+                            'color' => ['rgb' => '1D4ED8'], // Blue-700
+                            'italic' => true,
+                            'name' => 'Times New Roman',
+                        ],
+                    ]);
+                    $currentRow++;
+
+                    // Products
+                    $stt = 0;
+                    foreach ($categoryProducts as $item) {
+                        $stt++;
+                        $sheet->setCellValue('A' . $currentRow, $stt);
+                        $sheet->setCellValue('B' . $currentRow, $item['product']->name);
+                        $sheet->setCellValue('C' . $currentRow, $item['product']->unit);
+                        $sheet->setCellValue('D' . $currentRow, $item['quantity']);
+                        $sheet->setCellValue('E' . $currentRow, $item['product']->price);
+                        $sheet->setCellValue('F' . $currentRow, $item['amount']);
+                        // REMOVED NOTE CELL SETTING
+
+                        // Style cells
+                        $sheet->getStyle('A' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER); // STT
+                        $sheet->getStyle('C' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER); // Unit
+                        $sheet->getStyle('D' . $currentRow)->getFont()->setBold(true)->setColor(new \PhpOffice\PhpSpreadsheet\Style\Color(\PhpOffice\PhpSpreadsheet\Style\Color::COLOR_RED)); // Qty
+                        $sheet->getStyle('F' . $currentRow)->getFont()->setBold(true)->setColor(new \PhpOffice\PhpSpreadsheet\Style\Color(\PhpOffice\PhpSpreadsheet\Style\Color::COLOR_DARKGREEN)); // Total
+
+                        $currentRow++;
+                    }
+
+                    // Category total
+                    $sheet->setCellValue('E' . $currentRow, 'CỘNG NHÓM (' . $romanIndex . '):');
+                    $sheet->setCellValue('F' . $currentRow, $categoryTotal);
+                    $sheet->getStyle('E' . $currentRow)->getFont()->setBold(true);
+                    $sheet->getStyle('F' . $currentRow)->getFont()->setBold(true)->setColor(new \PhpOffice\PhpSpreadsheet\Style\Color(\PhpOffice\PhpSpreadsheet\Style\Color::COLOR_BLUE));
+                    $sheet->getStyle('A' . $currentRow . ':F' . $currentRow)->applyFromArray([
+                        'fill' => [
+                            'fillType' => Fill::FILL_SOLID,
+                            'startColor' => ['rgb' => 'EBF8FF'],
+                        ],
+                    ]);
+                    $currentRow++;
+
+                    $grandTotal += $categoryTotal;
+                }
+            }
+        }
+
+        // Grand total
+        $sheet->setCellValue('E' . $currentRow, 'TỔNG CỘNG:');
+        $sheet->setCellValue('F' . $currentRow, $grandTotal);
+        $sheet->getStyle('A' . $currentRow . ':F' . $currentRow)->applyFromArray([
+            'fill' => [
+                'fillType' => Fill::FILL_SOLID,
+                'startColor' => ['rgb' => 'F3F4F6'],
+            ],
+            'font' => [
+                'bold' => true,
+                'size' => 12,
+            ],
+        ]);
+        $sheet->getStyle('F' . $currentRow)->getFont()->setColor(new \PhpOffice\PhpSpreadsheet\Style\Color(\PhpOffice\PhpSpreadsheet\Style\Color::COLOR_RED));
+        $tableEndRow = $currentRow;
+        $currentRow++;
+
+        // Borders for table
+        $sheet->getStyle('A' . $tableStartRow . ':F' . $tableEndRow)->applyFromArray([
+            'borders' => [
+                'allBorders' => [
+                    'borderStyle' => Border::BORDER_THIN,
+                ],
+            ],
+        ]);
+
+        // Number formatting
+        $sheet->getStyle('D' . ($tableStartRow + 1) . ':D' . $tableEndRow)->getNumberFormat()->setFormatCode('#,##0.0');
+        $sheet->getStyle('E' . ($tableStartRow + 1) . ':E' . $tableEndRow)->getNumberFormat()->setFormatCode('#,##0');
+        $sheet->getStyle('F' . ($tableStartRow + 1) . ':F' . $tableEndRow)->getNumberFormat()->setFormatCode('#,##0');
+
+        $currentRow++; // Empty row
+        $currentRow++; // Empty row
+
+        // ===== SIGNATURE SECTION =====
+        // Adjusted merge cells for 6 columns
+        $sheet->setCellValue('A' . $currentRow, 'Người Lập phiếu');
+        $sheet->mergeCells('A' . $currentRow . ':B' . $currentRow);
+        $sheet->setCellValue('C' . $currentRow, 'Người nhận');
+        $sheet->mergeCells('C' . $currentRow . ':D' . $currentRow);
+        $sheet->setCellValue('E' . $currentRow, 'Người giao');
+        $sheet->mergeCells('E' . $currentRow . ':F' . $currentRow);
+
+        $sheet->getStyle('A' . $currentRow . ':F' . $currentRow)->getFont()->setBold(true);
+        $sheet->getStyle('A' . $currentRow . ':F' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $currentRow += 4; // Space for signatures (Reduced spacing slightly as no sub-headers)
+
+        // Signature Names
+        $sheet->setCellValue('A' . $currentRow, 'Phạm Thị Huỳnh Như'); // Updated name to match Image 2
+        $sheet->mergeCells('A' . $currentRow . ':B' . $currentRow);
+        $sheet->setCellValue('C' . $currentRow, ''); // Dept head signs manually
+        $sheet->mergeCells('C' . $currentRow . ':D' . $currentRow);
+        $sheet->setCellValue('E' . $currentRow, 'Lê Thúy Huỳnh');
+        $sheet->mergeCells('E' . $currentRow . ':F' . $currentRow);
+
+        $sheet->getStyle('A' . $currentRow . ':F' . $currentRow)->getFont()->setBold(true);
+        $sheet->getStyle('A' . $currentRow . ':F' . $currentRow)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+
+        // Set column widths
+        $sheet->getColumnDimension('A')->setWidth(6);  // STT
+        $sheet->getColumnDimension('B')->setAutoSize(true);  // TÊN
+        $sheet->getColumnDimension('C')->setWidth(10); // ĐVT
+        $sheet->getColumnDimension('D')->setWidth(10); // SL
+        $sheet->getColumnDimension('E')->setWidth(15); // ĐG
+        $sheet->getColumnDimension('F')->setWidth(18); // TT
+        // G removed
+    }
+
+    protected function numberToWords(int $number): string
+    {
+        $chuSo = ['không', 'một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín'];
+
+        $docBlock = function (int $n) use ($chuSo): string {
+            $tram  = intdiv($n, 100);
+            $chuc  = intdiv($n % 100, 10);
+            $donvi = $n % 10;
+            $res   = '';
+
+            if ($tram > 0) {
+                $res .= $chuSo[$tram] . ' trăm ';
+            }
+
+            if ($chuc > 1) {
+                $res .= $chuSo[$chuc] . ' mươi ';
+            } elseif ($chuc === 1) {
+                $res .= 'mười ';
+            } elseif ($tram > 0 && $donvi > 0) {
+                $res .= 'lẻ ';
+            }
+
+            if ($donvi === 5 && $chuc >= 1) {
+                $res .= 'lăm';
+            } elseif ($donvi === 1 && $chuc > 0) {
+                $res .= 'mốt';
+            } elseif ($donvi > 0) {
+                $res .= $chuSo[$donvi];
+            }
+
+            return $res;
+        };
+
+        $hangDonVi = ['', ' nghìn', ' triệu', ' tỷ', ' nghìn tỷ', ' triệu tỷ'];
+
+        if ($number === 0) {
+            return 'Không đồng';
+        }
+
+        $res = '';
+        $i   = 0;
+        $num = $number;
+
+        do {
+            $block = $num % 1000;
+            if ($block > 0) {
+                $s   = $docBlock($block);
+                $res = trim($s) . $hangDonVi[$i] . ($res !== '' ? ' ' : '') . $res;
+            }
+            $i++;
+            $num = intdiv($num, 1000);
+        } while ($num > 0);
+
+        return ucfirst(trim($res)) . ' đồng';
+    }
+
+    protected function romanize($num)
+    {
+        $map = [
+            'M' => 1000,
+            'CM' => 900,
+            'D' => 500,
+            'CD' => 400,
+            'C' => 100,
+            'XC' => 90,
+            'L' => 50,
+            'XL' => 40,
+            'X' => 10,
+            'IX' => 9,
+            'V' => 5,
+            'IV' => 4,
+            'I' => 1
+        ];
+        $returnValue = '';
+        while ($num > 0) {
+            foreach ($map as $roman => $int) {
+                if ($num >= $int) {
+                    $num -= $int;
+                    $returnValue .= $roman;
+                    break;
+                }
+            }
+        }
+        return $returnValue;
+    }
+}
