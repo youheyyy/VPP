@@ -9,16 +9,27 @@
             <h1 class="text-xl font-bold text-gray-800">{{ $department->name }}</h1>
             <p class="text-sm text-gray-500">Yêu cầu văn phòng phẩm tháng {{ $selectedMonth }}</p>
             @php
-                $currentDay = now()->day;
-                $canEdit = $currentDay < 5;
+                $now = now();
+                $currentDay = $now->day;
+                $currentHour = $now->hour;
+                // Khóa sau 16h ngày 25
+                $isLocked = $currentDay > 25 || ($currentDay == 25 && $currentHour >= 16);
             @endphp
-            @if(!$canEdit)
-                <p class="text-xs text-red-600 mt-1">⚠️ Chỉ có thể chỉnh sửa trước ngày 5 hàng tháng. Hiện tại chỉ có thể tạo yêu cầu mới.</p>
+            @if($isLocked)
+                <div class="mt-2 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 inline-flex items-center gap-2">
+                    <span class="material-symbols-outlined text-blue-600 text-[18px]">event_available</span>
+                    <p class="text-xs text-blue-700 font-semibold">📅 Đã qua ngày 25 - Đang tạo yêu cầu cho tháng {{ now()->addMonth()->format('m/Y') }}</p>
+                </div>
+            @else
+                <div class="mt-2 bg-green-50 border border-green-200 rounded-lg px-3 py-2 inline-flex items-center gap-2">
+                    <span class="material-symbols-outlined text-green-600 text-[18px]">lock_open</span>
+                    <p class="text-xs text-green-700 font-semibold">✓ Bạn có thể chỉnh sửa yêu cầu đến 16h ngày 25</p>
+                </div>
             @endif
         </div>
         <div class="flex items-center gap-4">
             <div class="border-gray-300 rounded-lg text-sm px-4 py-2 bg-gray-50 font-semibold text-gray-700">
-                Tháng {{ date('m/Y') }}
+                Tháng {{ $selectedMonth }}
             </div>
         </div>
     </div>

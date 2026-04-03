@@ -118,18 +118,34 @@ class SuperAdminController extends Controller
     {
         $validated = $request->validate([
             'name' => 'required|string|max:255',
-            'email' => 'required|email|unique:users,email',
-            'password' => ['required', 'confirmed', Password::min(8)],
-            'role' => 'required|in:SuperAdmin,Admin,Department',
             'department_id' => 'nullable|exists:departments,id',
         ]);
 
-        $validated['password'] = Hash::make($validated['password']);
+        // Tự động tạo email từ tên (loại bỏ dấu, khoảng trắng, chuyển thành chữ thường)
+        $cleanName = $this->cleanString($validated['name']);
+        $email = strtolower($cleanName) . '@hospital.com';
+        
+        // Kiểm tra email đã tồn tại chưa, nếu có thì thêm số vào cuối
+        $originalEmail = $email;
+        $counter = 1;
+        while (User::where('email', $email)->exists()) {
+            $email = strtolower($cleanName) . $counter . '@hospital.com';
+            $counter++;
+        }
 
-        User::create($validated);
-        $this->logActivity('Thêm người dùng', "Đã tạo tài khoản mới: {$validated['email']}");
+        // Tạo user với mật khẩu mặc định và vai trò Department
+        User::create([
+            'name' => $validated['name'],
+            'email' => $email,
+            'password' => Hash::make('123456'),
+            'role' => 'Department',
+            'department_id' => $validated['department_id'],
+            'is_active' => true,
+        ]);
 
-        return redirect()->route('superadmin.users')->with('success', 'Người dùng đã được tạo thành công!');
+        $this->logActivity('Thêm người dùng', "Đã tạo tài khoản mới: {$email} (Mật khẩu: 123456)");
+
+        return redirect()->route('superadmin.users')->with('success', "Người dùng đã được tạo thành công! Email: {$email}, Mật khẩu: 123456");
     }
 
     /**
@@ -137,15 +153,24 @@ class SuperAdminController extends Controller
      */
     public function updateUser(Request $request, User $user)
     {
+        // Không cho phép sửa thông tin Admin và SuperAdmin
+        if ($user->role === 'Admin' || $user->role === 'SuperAdmin') {
+            return redirect()->route('superadmin.users')->with('error', 'Không thể sửa thông tin tài khoản Admin hoặc SuperAdmin!');
+        }
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'email' => 'required|email|unique:users,email,' . $user->id,
-            'role' => 'required|in:SuperAdmin,Admin,Department',
             'department_id' => 'nullable|exists:departments,id',
-            'is_active' => 'boolean',
         ]);
 
-        $user->update($validated);
+        // Chỉ cập nhật name, email và department_id, không cho phép thay đổi role
+        $user->update([
+            'name' => $validated['name'],
+            'email' => $validated['email'],
+            'department_id' => $validated['department_id'],
+        ]);
+
         $this->logActivity('Cập nhật người dùng', "Đã cập nhật thông tin cho người dùng: {$user->email}");
 
         return redirect()->route('superadmin.users')->with('success', 'Thông tin người dùng đã được cập nhật!');

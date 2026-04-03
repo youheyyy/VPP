@@ -18,26 +18,41 @@ class DepartmentController extends Controller
         $user = Auth::user();
         $department = $user->department;
 
-        // Lấy tháng hiện tại hoặc tháng được chọn
-        $selectedMonth = $request->input('month', date('m/Y'));
+        // Kiểm tra thời gian: sau ngày 25 sẽ tự động chuyển sang tháng tiếp theo
+        $now = now();
+        $currentDay = $now->day;
+        $isLocked = $currentDay > 25;
 
-        // Kiểm tra tháng được chọn phải là tháng hiện tại
+        // Nếu đã qua ngày 25, tự động chuyển sang tháng tiếp theo
+        if ($isLocked) {
+            $defaultMonth = now()->addMonth()->format('m/Y');
+        } else {
+            $defaultMonth = date('m/Y');
+        }
+
+        // Lấy tháng được chọn hoặc tháng mặc định
+        $selectedMonth = $request->input('month', $defaultMonth);
+
+        // Kiểm tra tháng được chọn
         try {
             $selectedDate = \Carbon\Carbon::createFromFormat('m/Y', $selectedMonth)->startOfMonth();
             $currentDate = now()->startOfMonth();
+            $allowedDate = $isLocked ? now()->addMonth()->startOfMonth() : $currentDate;
 
-            if (!$selectedDate->equalTo($currentDate)) {
-                $errorMessage = $selectedDate->greaterThan($currentDate)
-                    ? 'Không thể tạo yêu cầu cho tháng tương lai. Chỉ có thể tạo yêu cầu cho tháng hiện tại.'
-                    : 'Không thể tạo yêu cầu cho tháng quá khứ. Chỉ có thể tạo yêu cầu cho tháng hiện tại.';
+            // Nếu đã qua ngày 25, chỉ cho phép chọn tháng tiếp theo
+            // Nếu chưa qua ngày 25, chỉ cho phép chọn tháng hiện tại
+            if (!$selectedDate->equalTo($allowedDate)) {
+                $errorMessage = $isLocked 
+                    ? 'Đã qua ngày 25. Bạn chỉ có thể tạo yêu cầu cho tháng tiếp theo.'
+                    : 'Bạn chỉ có thể tạo yêu cầu cho tháng hiện tại.';
 
-                return redirect()->route('department.index', ['month' => date('m/Y')])
+                return redirect()->route('department.index', ['month' => $defaultMonth])
                     ->with('error', $errorMessage);
             }
         }
         catch (\Exception $e) {
-            // Nếu định dạng tháng không hợp lệ, chuyển về tháng hiện tại
-            return redirect()->route('department.index', ['month' => date('m/Y')]);
+            // Nếu định dạng tháng không hợp lệ, chuyển về tháng mặc định
+            return redirect()->route('department.index', ['month' => $defaultMonth]);
         }
 
         // Lấy tất cả categories và products
@@ -48,7 +63,6 @@ class DepartmentController extends Controller
         $products = Product::where('is_active', true)
             ->orderBy('display_order')
             ->get();
-
 
         // Load existing orders for this month to pre-fill quantities
         $monthlyOrders = MonthlyOrder::where('department_id', $department->id)
@@ -61,7 +75,8 @@ class DepartmentController extends Controller
             'categories',
             'products',
             'monthlyOrders',
-            'selectedMonth'
+            'selectedMonth',
+            'isLocked'
         ));
     }
 
@@ -81,15 +96,24 @@ class DepartmentController extends Controller
             'orders.*.notes' => 'nullable|string|max:500',
         ]);
 
-        // Kiểm tra tháng được chọn phải là tháng hiện tại
+        // Kiểm tra thời gian khóa
+        $now = now();
+        $currentDay = $now->day;
+        $currentHour = $now->hour;
+        $isLocked = $currentDay > 25 || ($currentDay == 25 && $currentHour >= 16);
+
+        // Kiểm tra tháng được chọn
         try {
             $selectedDate = \Carbon\Carbon::createFromFormat('m/Y', $validated['month'])->startOfMonth();
             $currentDate = now()->startOfMonth();
+            $allowedDate = $isLocked ? now()->addMonth()->startOfMonth() : $currentDate;
 
-            if (!$selectedDate->equalTo($currentDate)) {
-                $errorMessage = $selectedDate->greaterThan($currentDate)
-                    ? 'Không thể tạo yêu cầu cho tháng tương lai. Chỉ có thể tạo yêu cầu cho tháng hiện tại.'
-                    : 'Không thể tạo yêu cầu cho tháng quá khứ. Chỉ có thể tạo yêu cầu cho tháng hiện tại.';
+            // Nếu đã khóa, chỉ cho phép lưu cho tháng tiếp theo
+            // Nếu chưa khóa, chỉ cho phép lưu cho tháng hiện tại
+            if (!$selectedDate->equalTo($allowedDate)) {
+                $errorMessage = $isLocked 
+                    ? 'Đã qua 16h ngày 25. Bạn chỉ có thể tạo yêu cầu cho tháng tiếp theo.'
+                    : 'Bạn chỉ có thể tạo yêu cầu cho tháng hiện tại.';
 
                 return redirect()->back()->withErrors([
                     'month' => $errorMessage
@@ -102,15 +126,8 @@ class DepartmentController extends Controller
             ])->withInput();
         }
 
-        // Tính hạn chót: Ngày 5 của tháng tiếp theo
-        try {
-            $orderMonth = \Carbon\Carbon::createFromFormat('m/Y', $validated['month'])->startOfMonth();
-            $deadline = $orderMonth->copy()->addMonth()->day(5)->endOfDay();
-            $canEdit = now()->lte($deadline);
-        }
-        catch (\Exception $e) {
-            $canEdit = false;
-        }
+        // Luôn cho phép chỉnh sửa vì đây là tháng được phép
+        $canEdit = true;
 
         // Debug: Write to log file to see what's being received
         \Log::info('=== NOTES DEBUG ===', ['validated_orders' => $validated['orders']]);

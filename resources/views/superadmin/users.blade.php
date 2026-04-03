@@ -98,6 +98,7 @@
                     </td>
                     <td class="px-6 py-4 text-right">
                         <div class="flex items-center justify-end gap-1">
+                            @if($user->role !== 'Admin' && $user->role !== 'SuperAdmin')
                             <button onclick='openEditModal(@json($user))'
                                 class="p-2 text-blue-500 hover:bg-blue-50 rounded-xl transition-colors" title="Sửa">
                                 <span class="material-symbols-outlined text-[20px]">edit</span>
@@ -122,6 +123,9 @@
                                     <span class="material-symbols-outlined text-[20px]">delete</span>
                                 </button>
                             </form>
+                            @endif
+                            @else
+                            <span class="text-xs text-gray-400 italic px-2">Không thể sửa</span>
                             @endif
                         </div>
                     </td>
@@ -148,35 +152,12 @@
                 <div>
                     <label class="block text-xs font-bold text-gray-400 uppercase mb-1">Họ và tên</label>
                     <input type="text" name="name" required
-                        class="w-full border-gray-200 rounded-xl focus:ring-purple-500 focus:border-purple-500">
-                </div>
-                <div>
-                    <label class="block text-xs font-bold text-gray-400 uppercase mb-1">Email</label>
-                    <input type="email" name="email" required
-                        class="w-full border-gray-200 rounded-xl focus:ring-purple-500 focus:border-purple-500">
-                </div>
-                <div>
-                    <label class="block text-xs font-bold text-gray-400 uppercase mb-1">Mật khẩu</label>
-                    <input type="password" name="password" required
-                        class="w-full border-gray-200 rounded-xl focus:ring-purple-500 focus:border-purple-500">
-                </div>
-                <div>
-                    <label class="block text-xs font-bold text-gray-400 uppercase mb-1">Xác nhận mật khẩu</label>
-                    <input type="password" name="password_confirmation" required
-                        class="w-full border-gray-200 rounded-xl focus:ring-purple-500 focus:border-purple-500">
-                </div>
-                <div>
-                    <label class="block text-xs font-bold text-gray-400 uppercase mb-1">Vai trò</label>
-                    <select name="role" required
                         class="w-full border-gray-200 rounded-xl focus:ring-purple-500 focus:border-purple-500"
-                        onchange="toggleDepartment(this)">
-                        <option value="SuperAdmin">SuperAdmin</option>
-                        <option value="Admin">Admin</option>
-                        <option value="Department">Department</option>
-                    </select>
+                        placeholder="Ví dụ: Khoa Nhi">
+                    <p class="text-xs text-gray-500 mt-1">Email và mật khẩu sẽ được tạo tự động</p>
                 </div>
-                <div id="departmentField" style="display:none">
-                    <label class="block text-xs font-bold text-gray-400 uppercase mb-1">Khoa/Phòng</label>
+                <div>
+                    <label class="block text-xs font-bold text-gray-400 uppercase mb-1">Khoa/Phòng (Tùy chọn)</label>
                     <select name="department_id"
                         class="w-full border-gray-200 rounded-xl focus:ring-purple-500 focus:border-purple-500">
                         <option value="">-- Chọn khoa/phòng --</option>
@@ -184,6 +165,17 @@
                         <option value="{{ $dept->id }}">{{ $dept->name }}</option>
                         @endforeach
                     </select>
+                </div>
+                <div class="bg-blue-50 border border-blue-200 rounded-xl p-3">
+                    <p class="text-xs text-blue-800 font-semibold">
+                        <span class="material-symbols-outlined text-[16px] align-middle">info</span>
+                        Thông tin tự động:
+                    </p>
+                    <ul class="text-xs text-blue-700 mt-2 space-y-1 ml-5 list-disc">
+                        <li>Email: tên không dấu + @hospital.com</li>
+                        <li>Mật khẩu: 123456</li>
+                        <li>Vai trò: Department</li>
+                    </ul>
                 </div>
             </div>
             <div class="flex gap-3 mt-8">
@@ -212,14 +204,10 @@
                 </div>
                 <div>
                     <label class="block text-xs font-bold text-gray-400 uppercase mb-1">Vai trò</label>
-                    <select name="role" id="edit_role" required class="w-full border-gray-200 rounded-xl"
-                        onchange="toggleDepartmentEdit(this)">
-                        <option value="SuperAdmin">SuperAdmin</option>
-                        <option value="Admin">Admin</option>
-                        <option value="Department">Department</option>
-                    </select>
+                    <input type="text" id="edit_role_display" disabled class="w-full border-gray-200 rounded-xl bg-gray-50 text-gray-500">
+                    <p class="text-xs text-gray-500 mt-1">Vai trò không thể thay đổi</p>
                 </div>
-                <div id="departmentFieldEdit" style="display:none">
+                <div>
                     <label class="block text-xs font-bold text-gray-400 uppercase mb-1">Khoa/Phòng</label>
                     <select name="department_id" id="edit_department_id" class="w-full border-gray-200 rounded-xl">
                         <option value="">-- Chọn khoa/phòng --</option>
@@ -257,27 +245,9 @@
         document.getElementById('editUserForm').action = `/superadmin/users/${user.id}`;
         document.getElementById('edit_name').value = user.name;
         document.getElementById('edit_email').value = user.email;
-        document.getElementById('edit_role').value = user.role;
+        document.getElementById('edit_role_display').value = user.role;
         document.getElementById('edit_department_id').value = user.department_id || '';
-        toggleDepartmentEdit(document.getElementById('edit_role'));
         openModal('editUserModal');
     }
-
-
-
-    function toggleDepartment(select) {
-        const deptField = document.getElementById('departmentField');
-        deptField.style.display = select.value === 'Department' ? 'block' : 'none';
-    }
-
-    function toggleDepartmentEdit(select) {
-        const deptField = document.getElementById('departmentFieldEdit');
-        deptField.style.display = select.value === 'Department' ? 'block' : 'none';
-    }
-
-    document.addEventListener('DOMContentLoaded', function () {
-        const roleSelect = document.querySelector('#addUserModal select[name="role"]');
-        if (roleSelect) toggleDepartment(roleSelect);
-    });
 </script>
 @endsection
